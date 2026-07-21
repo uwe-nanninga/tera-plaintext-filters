@@ -20,8 +20,7 @@
 //! {% endfor %}
 //! ```
 //!
-use std::{collections::HashMap, hash::BuildHasher};
-use tera::{to_value, try_get_value, Error, Value};
+use tera::{value::ValueKind, Error, Kwargs, State, TeraResult, Value};
 
 /// Right-aligns the token to a given length.   
 ///
@@ -41,15 +40,12 @@ use tera::{to_value, try_get_value, Error, Value};
 /// tera.register_filter("right_align", right_align);
 ///
 /// let i = "{{ i | right_align(length=20) }}";
-/// let rendered = tera.render_str(i, &ctx).unwrap();
+/// let rendered = tera.render_str(i, &ctx, false).unwrap();
 /// assert_eq!(rendered, "           some text");
 /// ```
-pub fn right_align<S: BuildHasher>(
-    value: &Value,
-    args: &HashMap<String, Value, S>,
-) -> tera::Result<Value> {
-    let (text, len) = eval_value(value, args, "right_align")?;
-    Ok(to_value(format!("{text:>len$}")).unwrap())
+pub fn right_align(value: &Value, kwargs: Kwargs, _: &State) -> TeraResult<String> {
+    let (text, len) = eval_value(value, &kwargs)?;
+    Ok(format!("{text:>len$}"))
 }
 
 /// Left-aligns the token to a given length.
@@ -70,15 +66,12 @@ pub fn right_align<S: BuildHasher>(
 /// tera.register_filter("left_align", left_align);
 ///
 /// let i = "{{ i | left_align(length=20) }}";
-/// let rendered = tera.render_str(i, &ctx).unwrap();
+/// let rendered = tera.render_str(i, &ctx, false).unwrap();
 /// assert_eq!(rendered, "some text           ");
 /// ```
-pub fn left_align<S: BuildHasher>(
-    value: &Value,
-    args: &HashMap<String, Value, S>,
-) -> tera::Result<Value> {
-    let (text, len) = eval_value(value, args, "left_align")?;
-    Ok(to_value(format!("{text:len$}")).unwrap())
+pub fn left_align(value: &Value, kwargs: Kwargs, _: &State) -> TeraResult<String> {
+    let (text, len) = eval_value(value, &kwargs)?;
+    Ok(format!("{text:len$}"))
 }
 
 /// Centers the token to a given length.   
@@ -99,81 +92,82 @@ pub fn left_align<S: BuildHasher>(
 /// tera.register_filter("center", center);
 ///
 /// let i = "{{ i | center(length=20) }}";
-/// let rendered = tera.render_str(i, &ctx).unwrap();
+/// let rendered = tera.render_str(i, &ctx, false).unwrap();
 /// assert_eq!(rendered, "     some text      ");
 /// ```
-pub fn center<S: BuildHasher>(
-    value: &Value,
-    args: &HashMap<String, Value, S>,
-) -> tera::Result<Value> {
-    let (text, len) = eval_value(value, args, "center")?;
-    Ok(to_value(format!("{text:^len$}")).unwrap())
+pub fn center(value: &Value, kwargs: Kwargs, _: &State) -> TeraResult<String> {
+    let (text, len) = eval_value(value, &kwargs)?;
+    Ok(format!("{text:^len$}"))
 }
 
-fn eval_value<S: BuildHasher>(
-    value: &Value,
-    args: &HashMap<String, Value, S>,
-    filter_name: &'static str,
-) -> tera::Result<(String, usize)> {
-    if value.is_object() || value.is_array() {
-        return Err(Error::msg(format!(
-            "Filter `{filter_name}` was called on an incorrect value: got `{value}` \
-                        but expected a text or number",
+fn eval_value(value: &Value, kwargs: &Kwargs) -> TeraResult<(String, usize)> {
+    if matches!(
+        value.kind(),
+        ValueKind::Map | ValueKind::Array | ValueKind::Bytes
+    ) {
+        return Err(Error::message(format!(
+            "expected a text or number but got `{}`",
+            value.name()
         )));
     }
-    let len = match args.get("length") {
-        Some(length) => {
-            try_get_value!(filter_name, "length", usize, length)
-        }
-        None => {
-            return Err(Error::msg(format!(
-                "Filter `{filter_name}` expected an arg called `length`",
-            )))
-        }
+    let len = kwargs.must_get::<usize>("length")?;
+    let text = match value.as_str() {
+        Some(s) => s.to_string(),
+        None if value.is_none() || value.is_undefined() => String::new(),
+        None => value.to_string(),
     };
-    Ok(match value.as_str() {
-        Some(str) => (str.to_string(), len),
-        // null => ""
-        None if value.is_null() => (String::new(), len),
-        None => (value.to_string(), len),
-    })
+    Ok((text, len))
 }
 
 #[cfg(test)]
 mod should {
     use super::*;
-    use serde_json::json;
     use std::collections::HashMap;
+    use tera::Context;
 
     #[test]
     fn check_alignment() {
-        let v = json!("Shorttext");
-        let mut hm = HashMap::new();
-        let r = center(&v, &hm);
+        let ctx = Context::new();
+        let state = State::new(&ctx);
+        let v = Value::from("Shorttext");
+
+        let r = center(&v, Kwargs::default(), &state);
         assert!(r.is_err());
 
-        hm.insert("length".to_string(), json!(20));
-        let r = center(&v, &hm).unwrap();
-        assert_eq!("     Shorttext      ", r.as_str().unwrap());
-        let r = left_align(&v, &hm).unwrap();
-        assert_eq!("Shorttext           ", r.as_str().unwrap());
-        let r = right_align(&v, &hm).unwrap();
-        assert_eq!("           Shorttext", r.as_str().unwrap());
+        let kwargs = Kwargs::from([("length", 20.into())]);
+
+        let r = center(&v, kwargs.clone(), &state).unwrap();
+        assert_eq!(r, "     Shorttext      ");
+        let r = left_align(&v, kwargs.clone(), &state).unwrap();
+        assert_eq!(r, "Shorttext           ");
+        let r = right_align(&v, kwargs, &state).unwrap();
+        assert_eq!(r, "           Shorttext");
     }
 
     #[test]
     fn check_input() {
-        let v = json!("12.23");
-        let mut hm = HashMap::new();
-        hm.insert("length".to_string(), json!(20));
-        let r = center(&v, &hm).unwrap();
-        assert_eq!("       12.23        ", r.as_str().unwrap());
-        let v = json!(12.23);
-        let r = center(&v, &hm).unwrap();
-        assert_eq!("       12.23        ", r.as_str().unwrap());
-        assert_eq!("                    ", center(&json!(null), &hm).unwrap());
+        let ctx = Context::new();
+        let state = State::new(&ctx);
+        let kwargs = Kwargs::from([("length", 20.into())]);
 
-        assert!(center(&json!({ "a": "notice", "b": 124.0 }), &hm).is_err());
-        assert!(center(&json!(["notice", "the", "trailing", "comma -->",]), &hm).is_err());
+        let v = Value::from("12.23");
+        let r = center(&v, kwargs.clone(), &state).unwrap();
+        assert_eq!(r, "       12.23        ");
+
+        let v = Value::from(12.23);
+        let r = center(&v, kwargs.clone(), &state).unwrap();
+        assert_eq!(r, "       12.23        ");
+
+        let r = center(&Value::none(), kwargs.clone(), &state).unwrap();
+        assert_eq!(r, "                    ");
+
+        let map = Value::from(HashMap::from([
+            ("a", Value::from("notice")),
+            ("b", Value::from(124.0)),
+        ]));
+        assert!(center(&map, kwargs.clone(), &state).is_err());
+
+        let arr = Value::from(vec!["notice", "the", "trailing", "comma -->"]);
+        assert!(center(&arr, kwargs, &state).is_err());
     }
 }
